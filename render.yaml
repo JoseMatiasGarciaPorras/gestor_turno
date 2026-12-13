@@ -10,10 +10,10 @@ services:
     envVars:
       - key: USE_SQLITE
         value: "false"
+      # Configurar en Render Dashboard con la URI de Supabase Session Pooler (puerto 5432, IPv4):
+      # postgresql://postgres.jyskgwapsvdqlmcjzals:[PASSWORD]@aws-0-eu-central-1.pooler.supabase.com:5432/postgres
       - key: DATABASE_URL
-        fromDatabase:
-          name: gestor-turno-db
-          property: connectionString
+        sync: false
 
   # --- FRONTEND REACT / VITE ---
   - type: web
@@ -27,8 +27,3 @@ services:
           type: web
           name: gestor-turno-backend
           property: url
-
-databases:
-  - name: gestor-turno-db
-    plan: free
-    region: frankfurt

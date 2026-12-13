@@ -17,13 +17,15 @@ def get_database_url():
     # Priorizar variable de entorno DATABASE_URL estándar (ej. para Render Postgres)
     env_db_url = os.getenv("DATABASE_URL")
     if env_db_url:
-        # Limpiar parámetros de sslmode para compatibilidad con pg8000
-        if "sslmode=" in env_db_url:
-            from urllib.parse import urlparse, urlunparse
+        # Limpiar parámetros de query incompatibles con pg8000 (ej. sslmode, pgbouncer)
+        if "?" in env_db_url:
+            from urllib.parse import urlparse, urlunparse, parse_qsl, urlencode
             parsed = urlparse(env_db_url)
-            queries = [q for q in parsed.query.split("&") if not q.startswith("sslmode=")]
-            new_query = "&".join(queries)
-            parsed = parsed._replace(query=new_query)
+            queries = [
+                (k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+                if k.lower() not in ("sslmode", "pgbouncer")
+            ]
+            parsed = parsed._replace(query=urlencode(queries))
             env_db_url = urlunparse(parsed)
 
         if env_db_url.startswith("postgres://"):
@@ -56,20 +58,23 @@ try:
         connected = False
         last_exception = None
         
-        # Preparar connect_args para SSL si usamos pg8000 en Render o si se solicitó sslmode originalmente
+        # Preparar connect_args para SSL si usamos pg8000 en Render, Supabase o si se solicitó sslmode originalmente
         connect_args = {}
+        engine_kwargs = {"pool_pre_ping": True, "pool_recycle": 300}
         if "postgresql+pg8000" in DATABASE_URL:
             orig_db_url = os.getenv("DATABASE_URL", "")
-            if os.getenv("RENDER") or "sslmode" in orig_db_url.lower():
+            if os.getenv("RENDER") or "sslmode" in orig_db_url.lower() or "supabase." in DATABASE_URL.lower():
                 import ssl
                 ssl_context = ssl.create_default_context()
                 ssl_context.check_hostname = False
                 ssl_context.verify_mode = ssl.CERT_NONE
                 connect_args["ssl_context"] = ssl_context
+            engine_kwargs["pool_size"] = 5
+            engine_kwargs["max_overflow"] = 5
 
         for i in range(retries):
             try:
-                engine = create_engine(DATABASE_URL, pool_recycle=3600, connect_args=connect_args)
+                engine = create_engine(DATABASE_URL, connect_args=connect_args, **engine_kwargs)
                 # Test connection
                 with engine.connect() as conn:
                     pass
