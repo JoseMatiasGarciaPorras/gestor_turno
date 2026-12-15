@@ -6,7 +6,7 @@ from typing import List, Optional
 from datetime import datetime, date
 
 from app.database import engine, Base, get_db
-from app.models import Machine, Operator, Part, PartReference, ShiftSheet, ProductionItem, WeeklySnapshot, User, UserOperatorActive, ActiveMontaje, ActiveRevision
+from app.models import Machine, Operator, Part, PartReference, ShiftSheet, ProductionItem, WeeklySnapshot, User, UserOperatorActive, ActiveMontaje, ActiveRevision, ActiveMachine
 from app.schemas import (
     MachineCreate, MachineResponse, MachineStatusUpdate,
     OperatorCreate, OperatorResponse,
@@ -15,7 +15,8 @@ from app.schemas import (
     SummaryResponse, WeeklySnapshotResponse,
     UserCreate, UserResponse, Token, UserLogin,
     ActiveMontajeBase, ActiveMontajeResponse,
-    ActiveRevisionBase, ActiveRevisionResponse
+    ActiveRevisionBase, ActiveRevisionResponse,
+    ActiveMachineBase, ActiveMachineResponse
 )
 from app.auth import get_current_user, hash_password, verify_password, create_access_token
 
@@ -271,6 +272,14 @@ def startup_event():
             generate_past_week_snapshots(db, user_id=u.id)
             
         seed_initial_data(db)
+
+        # Migrar máquinas previamente marcadas como 'en_uso' a active_machines si la tabla está vacía
+        if db.query(ActiveMachine).count() == 0:
+            en_uso_macs = db.query(Machine).filter(Machine.status == "en_uso").order_by(Machine.id.asc()).all()
+            for mac in en_uso_macs:
+                db.add(ActiveMachine(machine_id=mac.id, part_id=mac.assigned_part_id))
+            if en_uso_macs:
+                db.commit()
     finally:
         db.close()
 
@@ -502,9 +511,40 @@ def delete_part(part_id: int, db: Session = Depends(get_db), current_user: User 
 
 # --- MÁQUINAS ---
 
+def sync_machine_statuses_from_active(db: Session):
+    """Sincroniza Machine.status y Machine.assigned_part_id con la tabla compartida active_machines."""
+    active_rows = db.query(ActiveMachine).order_by(ActiveMachine.id.asc()).all()
+    active_part_by_machine = {row.machine_id: row.part_id for row in active_rows}
+
+    for mac in db.query(Machine).all():
+        if mac.id in active_part_by_machine:
+            mac.status = "en_uso"
+            mac.assigned_part_id = active_part_by_machine[mac.id]
+        elif mac.status == "en_uso":
+            mac.status = "disponible"
+            mac.assigned_part_id = None
+
+
+def _query_active_machine(db: Session, active_machine_id: int):
+    return (
+        db.query(ActiveMachine)
+        .options(
+            joinedload(ActiveMachine.machine).joinedload(Machine.assigned_part).joinedload(Part.references_list),
+            joinedload(ActiveMachine.part).joinedload(Part.references_list),
+        )
+        .filter(ActiveMachine.id == active_machine_id)
+        .first()
+    )
+
+
 @app.get("/api/machines", response_model=List[MachineResponse])
 def get_machines(db: Session = Depends(get_db)):
-    return db.query(Machine).options(joinedload(Machine.assigned_part)).order_by(Machine.id.asc()).all()
+    return (
+        db.query(Machine)
+        .options(joinedload(Machine.assigned_part).joinedload(Part.references_list))
+        .order_by(Machine.id.asc())
+        .all()
+    )
 
 @app.post("/api/machines", response_model=MachineResponse, status_code=status.HTTP_201_CREATED)
 def create_machine(machine: MachineCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
@@ -552,6 +592,7 @@ def delete_machine(machine_id: int, db: Session = Depends(get_db), current_user:
     if not mac:
         raise HTTPException(status_code=404, detail="Máquina no encontrada.")
     db.query(ProductionItem).filter(ProductionItem.machine_id == machine_id).update({ProductionItem.machine_id: None})
+    db.query(ActiveMachine).filter(ActiveMachine.machine_id == machine_id).delete()
     db.delete(mac)
     db.commit()
     return None
@@ -651,6 +692,21 @@ def create_shift_sheet(payload: ShiftSheetCreate, db: Session = Depends(get_db),
     for mac in other_active_macs:
         mac.status = "disponible"
         mac.assigned_part_id = None
+
+    # Si active_machines aún no tenía registros, inicializarlo con las máquinas del parte guardado
+    if db.query(ActiveMachine).count() == 0 and active_machine_ids:
+        seen_pairs = set()
+        for item in payload.items:
+            if item.is_montaje or item.machine_name_manual == 'REVISION':
+                continue
+            m_id = item.machine_id
+            if not m_id and item.machine_name_manual:
+                db_mac = db.query(Machine).filter(Machine.name == item.machine_name_manual).first()
+                if db_mac:
+                    m_id = db_mac.id
+            if m_id and m_id not in seen_pairs:
+                seen_pairs.add(m_id)
+                db.add(ActiveMachine(machine_id=m_id, part_id=machine_part_mapping.get(m_id)))
 
     db.commit()
     
@@ -957,5 +1013,69 @@ def delete_active_revision(id: int, db: Session = Depends(get_db)):
     if not db_item:
         raise HTTPException(status_code=404, detail="Active revision not found")
     db.delete(db_item)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- ACTIVE MACHINES ENDPOINTS (COMPARTIDO ENTRE ENCARGADOS) ---
+@app.get("/api/active-machines", response_model=List[ActiveMachineResponse])
+def get_active_machines(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    return (
+        db.query(ActiveMachine)
+        .options(
+            joinedload(ActiveMachine.machine).joinedload(Machine.assigned_part).joinedload(Part.references_list),
+            joinedload(ActiveMachine.part).joinedload(Part.references_list),
+        )
+        .order_by(ActiveMachine.id.asc())
+        .all()
+    )
+
+
+@app.post("/api/active-machines", response_model=ActiveMachineResponse, status_code=status.HTTP_201_CREATED)
+def create_active_machine(item: ActiveMachineBase, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    mac = db.query(Machine).filter(Machine.id == item.machine_id).first()
+    if not mac:
+        raise HTTPException(status_code=404, detail="Máquina no encontrada.")
+    if item.part_id is not None:
+        part = db.query(Part).filter(Part.id == item.part_id).first()
+        if not part:
+            raise HTTPException(status_code=404, detail="Pieza no encontrada.")
+
+    db_item = ActiveMachine(machine_id=item.machine_id, part_id=item.part_id)
+    db.add(db_item)
+    db.flush()
+    sync_machine_statuses_from_active(db)
+    db.commit()
+    return _query_active_machine(db, db_item.id)
+
+
+@app.put("/api/active-machines/{id}", response_model=ActiveMachineResponse)
+def update_active_machine(id: int, item: ActiveMachineBase, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    db_item = db.query(ActiveMachine).filter(ActiveMachine.id == id).first()
+    if not db_item:
+        raise HTTPException(status_code=404, detail="Active machine not found")
+    mac = db.query(Machine).filter(Machine.id == item.machine_id).first()
+    if not mac:
+        raise HTTPException(status_code=404, detail="Máquina no encontrada.")
+    if item.part_id is not None:
+        part = db.query(Part).filter(Part.id == item.part_id).first()
+        if not part:
+            raise HTTPException(status_code=404, detail="Pieza no encontrada.")
+
+    db_item.machine_id = item.machine_id
+    db_item.part_id = item.part_id
+    sync_machine_statuses_from_active(db)
+    db.commit()
+    return _query_active_machine(db, db_item.id)
+
+
+@app.delete("/api/active-machines/{id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_active_machine(id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    db_item = db.query(ActiveMachine).filter(ActiveMachine.id == id).first()
+    if not db_item:
+        raise HTTPException(status_code=404, detail="Active machine not found")
+    db.delete(db_item)
+    db.flush()
+    sync_machine_statuses_from_active(db)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

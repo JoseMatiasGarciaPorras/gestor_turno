@@ -171,8 +171,10 @@ export default function App() {
   const [operators, setOperators] = useState([]);
   const [parts, setParts] = useState([]);
   const [shiftSheets, setShiftSheets] = useState([]);
+  const [activeMachines, setActiveMachines] = useState([]);
   const [activeMontajes, setActiveMontajes] = useState([]);
   const [activeRevisions, setActiveRevisions] = useState([]);
+  const [activeProductionLoaded, setActiveProductionLoaded] = useState(false);
   const [currentSheet, setCurrentSheet] = useState(null);
   const [weeklyHistory, setWeeklyHistory] = useState(null);
   const [weeklySnapshots, setWeeklySnapshots] = useState([]);
@@ -184,14 +186,38 @@ export default function App() {
 
   // Estados de autenticación
   const [token, setToken] = useState(() => localStorage.getItem('gestor_token') || null);
-  const [currentUser, setCurrentUser] = useState(null);
+  const [currentUser, setCurrentUser] = useState(() => {
+    try {
+      const raw = localStorage.getItem('gestor_user');
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
   const [users, setUsers] = useState([]);
 
   const handleLogout = () => {
     setToken(null);
     setCurrentUser(null);
     setUsers([]);
+    setActiveMachines([]);
+    setActiveMontajes([]);
+    setActiveRevisions([]);
+    setActiveProductionLoaded(false);
+    setShiftSheets([]);
+    setCurrentSheet(null);
     localStorage.removeItem('gestor_token');
+    localStorage.removeItem('gestor_user');
+    localStorage.removeItem('gestor_machines');
+    localStorage.removeItem('gestor_operators');
+    localStorage.removeItem('gestor_parts');
+    localStorage.removeItem('gestor_shift_sheets');
+    localStorage.removeItem('gestor_weekly_snapshots');
+    Object.keys(localStorage).forEach((k) => {
+      if (k.startsWith('gestor_shift_draft')) {
+        localStorage.removeItem(k);
+      }
+    });
     setActiveTab('sheet');
   };
 
@@ -223,6 +249,7 @@ export default function App() {
         if (res.ok) {
           const data = await res.json();
           setCurrentUser(data);
+          localStorage.setItem('gestor_user', JSON.stringify(data));
         } else {
           handleLogout();
         }
@@ -242,28 +269,41 @@ export default function App() {
   }, [token, currentUser]);
 
   const fetchData = async () => {
+    if (!token) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
-    const authHeaders = token ? { 'Authorization': `Bearer ${token}` } : {};
+    const authHeaders = { 'Authorization': `Bearer ${token}` };
     try {
-      const [resMac, resOp, resParts, resSheets, resActiveMontajes, resActiveRevisions] = await Promise.all([
+      const [resMac, resOp, resParts, resSheets, resActiveMachines, resActiveMontajes, resActiveRevisions] = await Promise.all([
         fetch(`${API_BASE_URL}/machines`),
         fetch(`${API_BASE_URL}/operators`, { headers: authHeaders }),
         fetch(`${API_BASE_URL}/parts`),
         fetch(`${API_BASE_URL}/shift-sheets`, { headers: authHeaders }),
+        fetch(`${API_BASE_URL}/active-machines`, { headers: authHeaders }),
         fetch(`${API_BASE_URL}/active-montajes`),
         fetch(`${API_BASE_URL}/active-revisions`)
       ]);
 
-      if (resMac.ok && resOp.ok && resParts.ok && resSheets.ok && resActiveMontajes.ok && resActiveRevisions.ok) {
+      if (resOp.status === 401 || resSheets.status === 401 || resActiveMachines.status === 401) {
+        handleLogout();
+        return;
+      }
+
+      if (resMac.ok && resOp.ok && resParts.ok && resSheets.ok && resActiveMachines.ok && resActiveMontajes.ok && resActiveRevisions.ok) {
         const macsData = await resMac.json();
         const opsData = await resOp.json();
         const partsData = await resParts.json();
         const sheetsData = await resSheets.json();
+        const activeMachinesData = await resActiveMachines.json();
         const activeMontajesData = await resActiveMontajes.json();
         const activeRevisionsData = await resActiveRevisions.json();
 
+        setActiveMachines(activeMachinesData);
         setActiveMontajes(activeMontajesData);
         setActiveRevisions(activeRevisionsData);
+        setActiveProductionLoaded(true);
 
         // Fusionar datos de la API con los locales offline para evitar pérdidas de CRUD locales
         const cachedMacRaw = localStorage.getItem('gestor_machines');
@@ -400,8 +440,82 @@ export default function App() {
   };
 
   useEffect(() => {
-    fetchData();
-  }, []);
+    if (token) {
+      fetchData();
+    }
+  }, [token]);
+
+  // active-machines CRUD (compartido entre encargados)
+  const handleAddActiveMachine = async (machineId, partId = null) => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/active-machines`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({ machine_id: machineId, part_id: partId })
+      });
+      if (res.ok) {
+        const created = await res.json();
+        setActiveMachines(prev => [...prev, created]);
+        setMachines(prev => prev.map(m => m.id === machineId ? { ...m, status: 'en_uso', assigned_part_id: partId } : m));
+        return created;
+      }
+    } catch (e) {
+      console.warn("Error adding active machine:", e);
+    }
+    return null;
+  };
+
+  const handleUpdateActiveMachine = async (id, machineId, partId = null) => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/active-machines/${id}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({ machine_id: machineId, part_id: partId })
+      });
+      if (res.ok) {
+        const updated = await res.json();
+        setActiveMachines(prev => prev.map(item => item.id === id ? updated : item));
+        const resMac = await fetch(`${API_BASE_URL}/machines`);
+        if (resMac.ok) {
+          const macsData = await resMac.json();
+          setMachines(macsData);
+          localStorage.setItem('gestor_machines', JSON.stringify(macsData));
+        }
+        return updated;
+      }
+    } catch (e) {
+      console.warn("Error updating active machine:", e);
+    }
+    return null;
+  };
+
+  const handleDeleteActiveMachine = async (id) => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/active-machines/${id}`, {
+        method: 'DELETE',
+        headers: {
+          'Authorization': `Bearer ${token}`
+        }
+      });
+      if (res.ok) {
+        setActiveMachines(prev => prev.filter(item => item.id !== id));
+        const resMac = await fetch(`${API_BASE_URL}/machines`);
+        if (resMac.ok) {
+          const macsData = await resMac.json();
+          setMachines(macsData);
+          localStorage.setItem('gestor_machines', JSON.stringify(macsData));
+        }
+      }
+    } catch (e) {
+      console.warn("Error deleting active machine:", e);
+    }
+  };
 
   // active-montajes CRUD
   const handleAddActiveMontaje = async (partId) => {
@@ -859,6 +973,7 @@ export default function App() {
       {/* Main Active Tab View */}
       {activeTab === 'sheet' && (
         <ShiftProductionSheet 
+          key={currentUser?.id || 'guest'}
           machines={machines}
           operators={operators}
           parts={parts}
@@ -867,8 +982,13 @@ export default function App() {
           onOpenHtmlReport={handleOpenHtmlReport}
           onUpdateMachine={handleUpdateMachine}
           currentUser={currentUser}
+          activeMachines={activeMachines}
           activeMontajes={activeMontajes}
           activeRevisions={activeRevisions}
+          activeProductionLoaded={activeProductionLoaded}
+          onAddActiveMachine={handleAddActiveMachine}
+          onUpdateActiveMachine={handleUpdateActiveMachine}
+          onDeleteActiveMachine={handleDeleteActiveMachine}
           onAddActiveMontaje={handleAddActiveMontaje}
           onUpdateActiveMontaje={handleUpdateActiveMontaje}
           onDeleteActiveMontaje={handleDeleteActiveMontaje}

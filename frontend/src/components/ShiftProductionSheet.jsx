@@ -4,9 +4,11 @@ import html2canvas from 'html2canvas';
 
 const DRAFT_KEY = 'gestor_shift_draft';
 
-const loadSavedDraft = () => {
+const getDraftKey = (user) => (user && user.id ? `${DRAFT_KEY}_${user.id}` : DRAFT_KEY);
+
+const loadSavedDraft = (draftKey) => {
   try {
-    const saved = localStorage.getItem(DRAFT_KEY);
+    const saved = localStorage.getItem(draftKey);
     if (saved) {
       const parsed = JSON.parse(saved);
       // Migrate old montage format to references format if needed
@@ -69,12 +71,14 @@ export function getNormalizedReferences(part) {
 
 export default function ShiftProductionSheet({ 
   machines = [], operators = [], parts = [], currentSheet, onSaveSheet, onOpenHtmlReport, onUpdateMachine, currentUser,
-  activeMontajes = [], activeRevisions = [],
+  activeMachines = [], activeMontajes = [], activeRevisions = [], activeProductionLoaded = false,
+  onAddActiveMachine, onUpdateActiveMachine, onDeleteActiveMachine,
   onAddActiveMontaje, onUpdateActiveMontaje, onDeleteActiveMontaje,
   onAddActiveRevision, onUpdateActiveRevision, onDeleteActiveRevision
 }) {
   const printSheetRef = useRef(null);
-  const initialDraftRef = useRef(loadSavedDraft());
+  const draftKey = getDraftKey(currentUser);
+  const initialDraftRef = useRef(loadSavedDraft(draftKey));
   const initialDraft = initialDraftRef.current;
 
   // Header controls
@@ -127,6 +131,7 @@ export default function ShiftProductionSheet({
   // Sincronizar activeMontajes con montajeEntries
   const prevMontajesRef = useRef(activeMontajes);
   useEffect(() => {
+    if (!activeProductionLoaded) return;
     const prevMontajes = prevMontajesRef.current;
     if (activeMontajes.length > prevMontajes.length) {
       // Un nuevo montaje fue añadido, buscar el ID y abrir modal
@@ -182,11 +187,12 @@ export default function ShiftProductionSheet({
     } else {
       setMontajeEntries([]);
     }
-  }, [activeMontajes]);
+  }, [activeMontajes, activeProductionLoaded]);
 
   // Sincronizar activeRevisions con revisionEntries
   const prevRevisionsRef = useRef(activeRevisions);
   useEffect(() => {
+    if (!activeProductionLoaded) return;
     const prevRevisions = prevRevisionsRef.current;
     if (activeRevisions.length > prevRevisions.length) {
       // Una nueva revisión fue añadida, buscar el ID y abrir modal
@@ -243,35 +249,61 @@ export default function ShiftProductionSheet({
     } else {
       setRevisionEntries([]);
     }
-  }, [activeRevisions]);
+  }, [activeRevisions, activeProductionLoaded]);
 
-  // Cargar máquinas activas inicialmente si no hay borrador y el listado de máquinas está disponible
-  const isInitializedRef = useRef(false);
+  // Sincronizar activeMachines compartidas de la BD con machineEntries del turno actual
   useEffect(() => {
-    if (machines.length > 0 && !isInitializedRef.current && machineEntries.length === 0 && !initialDraft) {
-      const activeMacs = machines.filter(m => m.status === 'en_uso');
-      const initialEntries = activeMacs.map(mac => {
-        const assignedPart = mac.assigned_part;
-        const normRefs = getNormalizedReferences(assignedPart);
+    if (!activeProductionLoaded) return;
+
+    setMachineEntries(prevEntries => {
+      return activeMachines.map(item => {
+        const existing = prevEntries.find(e => e.id === item.id);
+        const macObj = item.machine || machines.find(m => m.id === item.machine_id);
+        const macName = macObj?.name || existing?.machine_name || '';
+        const partObj = item.part || parts.find(p => p.id === item.part_id) || macObj?.assigned_part;
+        const partName = partObj?.name || '';
+
+        if (existing) {
+          if (existing.part_name !== partName || existing.machine_id !== item.machine_id) {
+            const normRefs = getNormalizedReferences(partObj);
+            const newSubRefs = normRefs.length > 0
+              ? normRefs.map((r, idx) => ({ id: Date.now() + idx + Math.random(), code: r.code, side_type: r.side_type, quantity_ok: 0, quantity_ko: 0 }))
+              : [{ id: Date.now() + Math.random(), code: '', side_type: 'Única', quantity_ok: 0, quantity_ko: 0 }];
+            return {
+              ...existing,
+              id: item.id,
+              machine_id: item.machine_id,
+              machine_name: macName,
+              part_name: partName,
+              references: newSubRefs
+            };
+          }
+          return {
+            ...existing,
+            id: item.id,
+            machine_id: item.machine_id,
+            machine_name: macName
+          };
+        }
+
+        const normRefs = getNormalizedReferences(partObj);
         const subRefs = normRefs.length > 0
           ? normRefs.map((r, rIdx) => ({ id: Date.now() + rIdx + Math.random(), code: r.code, side_type: r.side_type, quantity_ok: 0, quantity_ko: 0 }))
           : [{ id: Date.now() + Math.random(), code: '', side_type: 'Única', quantity_ok: 0, quantity_ko: 0 }];
-        
+
         return {
-          id: Date.now() + Math.random(), // Unique local entry ID
-          machine_id: mac.id,
-          machine_name: mac.name,
-          part_name: assignedPart?.name || '',
+          id: item.id,
+          machine_id: item.machine_id,
+          machine_name: macName,
+          part_name: partName,
           operator_name: '',
           operator_number: '',
           is_montaje: false,
           references: subRefs
         };
       });
-      setMachineEntries(initialEntries);
-      isInitializedRef.current = true;
-    }
-  }, [machines, initialDraft]);
+    });
+  }, [activeMachines, machines, parts, activeProductionLoaded]);
 
   // Persistir el borrador automáticamente ante cualquier cambio
   useEffect(() => {
@@ -285,11 +317,11 @@ export default function ShiftProductionSheet({
       revisionEntries
     };
     try {
-      localStorage.setItem(DRAFT_KEY, JSON.stringify(draftData));
+      localStorage.setItem(draftKey, JSON.stringify(draftData));
     } catch (e) {
       console.error("Error guardando borrador local:", e);
     }
-  }, [productionDate, shiftName, supervisor, incidentsNotes, machineEntries, montajeEntries, revisionEntries]);
+  }, [draftKey, productionDate, shiftName, supervisor, incidentsNotes, machineEntries, montajeEntries, revisionEntries]);
 
   // Desasignar operario si una máquina deja de pertenecer al grupo de Máquinas Pequeñas
   const prevMachinesRef = useRef(machines);
@@ -322,7 +354,7 @@ export default function ShiftProductionSheet({
   };
 
   const confirmResetDraft = () => {
-    localStorage.removeItem(DRAFT_KEY);
+    localStorage.removeItem(draftKey);
     setProductionDate(getLocalDateString());
     setIncidentsNotes('Operación en planta sin novedades.');
     setMachineEntries(prev => prev.map(m => ({
@@ -346,8 +378,8 @@ export default function ShiftProductionSheet({
     setShowConfirmReset(false);
   };
 
-  // Añadir nueva Máquina
-  const addMachineEntry = () => {
+  // Añadir nueva Máquina (persistida globalmente en BD para siguientes turnos)
+  const addMachineEntry = async () => {
     // Sugerir por defecto una máquina que no esté ya en la lista
     const activeMachineIds = machineEntries.map(e => e.machine_id);
     const availableMac = machines.find(m => !activeMachineIds.includes(m.id)) || machines[0];
@@ -357,14 +389,23 @@ export default function ShiftProductionSheet({
       return;
     }
 
-    const defaultPart = parts[0];
+    const defaultPart = availableMac.assigned_part || parts[0] || null;
+
+    if (onAddActiveMachine) {
+      const created = await onAddActiveMachine(availableMac.id, defaultPart ? defaultPart.id : null);
+      if (created && created.id) {
+        setEditingEntry({ type: 'machine', id: created.id });
+        return;
+      }
+    }
+
     const normRefs = getNormalizedReferences(defaultPart);
     const subRefs = normRefs.length > 0
       ? normRefs.map((r, rIdx) => ({ id: Date.now() + rIdx + Math.random(), code: r.code, side_type: r.side_type, quantity_ok: 0, quantity_ko: 0 }))
       : [{ id: Date.now() + Math.random(), code: '', side_type: 'Única', quantity_ok: 0, quantity_ko: 0 }];
 
     const newEntry = {
-      id: Date.now() + Math.random(), // Unique local ID
+      id: Date.now() + Math.random(), // Fallback local ID
       machine_id: availableMac.id,
       machine_name: availableMac.name,
       part_name: defaultPart ? defaultPart.name : '',
@@ -379,6 +420,9 @@ export default function ShiftProductionSheet({
   };
 
   const removeMachineEntry = (id) => {
+    if (onDeleteActiveMachine) {
+      onDeleteActiveMachine(id);
+    }
     setMachineEntries(prev => prev.filter(m => m.id !== id));
   };
 
@@ -410,6 +454,10 @@ export default function ShiftProductionSheet({
     } else if (field === 'machine_name') {
       const targetMacDetails = machines.find(mac => mac.name === value);
       if (targetMacDetails) {
+        const currentPart = parts.find(p => p.name === entryToUpdate.part_name);
+        if (onUpdateActiveMachine) {
+          onUpdateActiveMachine(id, targetMacDetails.id, currentPart ? currentPart.id : null);
+        }
         setMachineEntries(prev => prev.map(m => {
           if (m.id === id) {
             return { 
@@ -428,6 +476,11 @@ export default function ShiftProductionSheet({
 
   // Seleccionar Pieza para una Máquina y auto-cargar TODAS sus referencias
   const selectPartForMachine = (entryLocalId, selectedPart) => {
+    const targetEntry = machineEntries.find(m => m.id === entryLocalId);
+    if (onUpdateActiveMachine && targetEntry && targetEntry.machine_id) {
+      onUpdateActiveMachine(entryLocalId, targetEntry.machine_id, selectedPart.id);
+    }
+
     const normRefs = getNormalizedReferences(selectedPart);
     const newSubRefs = normRefs.length > 0 
       ? normRefs.map((r, idx) => ({ id: Date.now() + idx + Math.random(), code: r.code, side_type: r.side_type, quantity_ok: 0, quantity_ko: 0 }))

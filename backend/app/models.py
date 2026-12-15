@@ -148,3 +148,14 @@ class ActiveRevision(Base):
 
     part = relationship("Part")
 
+
+class ActiveMachine(Base):
+    __tablename__ = "active_machines"
+
+    id = Column(Integer, primary_key=True, index=True)
+    machine_id = Column(Integer, ForeignKey("machines.id", ondelete="CASCADE"), nullable=False)
+    part_id = Column(Integer, ForeignKey("parts.id", ondelete="SET NULL"), nullable=True)
+
+    machine = relationship("Machine")
+    part = relationship("Part")
+

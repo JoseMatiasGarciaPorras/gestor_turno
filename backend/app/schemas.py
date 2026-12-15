@@ -198,4 +198,17 @@ class ActiveRevisionResponse(ActiveRevisionBase):
         from_attributes = True
 
 
+class ActiveMachineBase(BaseModel):
+    machine_id: int
+    part_id: Optional[int] = None
+
+class ActiveMachineResponse(ActiveMachineBase):
+    id: int
+    machine: Optional[MachineResponse] = None
+    part: Optional[PartResponse] = None
+
+    class Config:
+        from_attributes = True
+
+
 
