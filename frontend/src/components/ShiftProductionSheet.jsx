@@ -129,28 +129,19 @@ export default function ShiftProductionSheet({
   }, [currentUser]);
 
   // Sincronizar activeMontajes con montajeEntries
-  const prevMontajesRef = useRef(activeMontajes);
   useEffect(() => {
     if (!activeProductionLoaded) return;
-    const prevMontajes = prevMontajesRef.current;
-    if (activeMontajes.length > prevMontajes.length) {
-      // Un nuevo montaje fue añadido, buscar el ID y abrir modal
-      const newAdded = activeMontajes.find(item => !prevMontajes.some(p => p.id === item.id));
-      if (newAdded) {
-        setEditingEntry({ type: 'montaje', id: newAdded.id });
-      }
-    }
-    prevMontajesRef.current = activeMontajes;
 
     if (activeMontajes.length > 0) {
       setMontajeEntries(prevEntries => {
         const newEntries = activeMontajes.map(item => {
           const existing = prevEntries.find(e => e.id === item.id);
-          const partName = item.part?.name || '';
+          const partObj = item.part || parts.find(p => p.id === item.part_id);
+          const partName = partObj?.name || '';
           
           if (existing) {
             if (existing.part_name !== partName) {
-              const normRefs = getNormalizedReferences(item.part);
+              const normRefs = getNormalizedReferences(partObj);
               const newSubRefs = normRefs.length > 0 
                 ? normRefs.map((r, idx) => ({ id: Date.now() + idx + Math.random(), code: r.code, side_type: r.side_type, quantity_ok: 0, quantity_ko: 0 }))
                 : [{ id: Date.now() + Math.random(), code: '', side_type: 'Única', quantity_ok: 0, quantity_ko: 0 }];
@@ -163,19 +154,16 @@ export default function ShiftProductionSheet({
             }
             return { ...existing, id: item.id };
           } else {
-            const normRefs = getNormalizedReferences(item.part);
+            const normRefs = getNormalizedReferences(partObj);
             const subRefs = normRefs.length > 0
               ? normRefs.map((r, rIdx) => ({ id: Date.now() + rIdx + Math.random(), code: r.code, side_type: r.side_type, quantity_ok: 0, quantity_ko: 0 }))
               : [{ id: Date.now() + Math.random(), code: '', side_type: 'Única', quantity_ok: 0, quantity_ko: 0 }];
-            
-            const activeOps = operators.filter(o => o.is_active !== false);
-            const defaultOp = activeOps[0] || operators[0] || { name: 'Natalia', operator_number: '247' };
 
             return {
               id: item.id,
               part_name: partName,
-              operator_name: defaultOp.name,
-              operator_number: defaultOp.operator_number,
+              operator_name: '',
+              operator_number: '',
               is_montaje: true,
               is_csl1: false,
               references: subRefs
@@ -187,31 +175,22 @@ export default function ShiftProductionSheet({
     } else {
       setMontajeEntries([]);
     }
-  }, [activeMontajes, activeProductionLoaded]);
+  }, [activeMontajes, parts, activeProductionLoaded]);
 
   // Sincronizar activeRevisions con revisionEntries
-  const prevRevisionsRef = useRef(activeRevisions);
   useEffect(() => {
     if (!activeProductionLoaded) return;
-    const prevRevisions = prevRevisionsRef.current;
-    if (activeRevisions.length > prevRevisions.length) {
-      // Una nueva revisión fue añadida, buscar el ID y abrir modal
-      const newAdded = activeRevisions.find(item => !prevRevisions.some(p => p.id === item.id));
-      if (newAdded) {
-        setEditingEntry({ type: 'revision', id: newAdded.id });
-      }
-    }
-    prevRevisionsRef.current = activeRevisions;
 
     if (activeRevisions.length > 0) {
       setRevisionEntries(prevEntries => {
         const newEntries = activeRevisions.map(item => {
           const existing = prevEntries.find(e => e.id === item.id);
-          const partName = item.part?.name || '';
+          const partObj = item.part || parts.find(p => p.id === item.part_id);
+          const partName = partObj?.name || '';
           
           if (existing) {
             if (existing.part_name !== partName) {
-              const normRefs = getNormalizedReferences(item.part);
+              const normRefs = getNormalizedReferences(partObj);
               const newSubRefs = normRefs.length > 0 
                 ? normRefs.map((r, idx) => ({ id: Date.now() + idx + Math.random(), code: r.code, side_type: r.side_type, quantity_ok: 0, quantity_ko: 0 }))
                 : [{ id: Date.now() + Math.random(), code: '', side_type: 'Única', quantity_ok: 0, quantity_ko: 0 }];
@@ -224,19 +203,16 @@ export default function ShiftProductionSheet({
             }
             return { ...existing, id: item.id };
           } else {
-            const normRefs = getNormalizedReferences(item.part);
+            const normRefs = getNormalizedReferences(partObj);
             const subRefs = normRefs.length > 0
               ? normRefs.map((r, rIdx) => ({ id: Date.now() + rIdx + Math.random(), code: r.code, side_type: r.side_type, quantity_ok: 0, quantity_ko: 0 }))
               : [{ id: Date.now() + Math.random(), code: '', side_type: 'Única', quantity_ok: 0, quantity_ko: 0 }];
-            
-            const activeOps = operators.filter(o => o.is_active !== false);
-            const defaultOp = activeOps[0] || operators[0] || { name: 'Natalia', operator_number: '247' };
 
             return {
               id: item.id,
               part_name: partName,
-              operator_name: defaultOp.name,
-              operator_number: defaultOp.operator_number,
+              operator_name: '',
+              operator_number: '',
               is_montaje: false,
               is_revision: true,
               is_csl1: true,
@@ -249,7 +225,7 @@ export default function ShiftProductionSheet({
     } else {
       setRevisionEntries([]);
     }
-  }, [activeRevisions, activeProductionLoaded]);
+  }, [activeRevisions, parts, activeProductionLoaded]);
 
   // Sincronizar activeMachines compartidas de la BD con machineEntries del turno actual
   useEffect(() => {
@@ -530,12 +506,15 @@ export default function ShiftProductionSheet({
   };
 
   // Montaje Handlers
-  const addMontajeEntry = () => {
+  const addMontajeEntry = async () => {
     // Find the first assembly part if available
     const montageParts = parts.filter(p => p.is_montaje);
     const defaultPart = montageParts[0] || parts[0];
-    if (defaultPart) {
-      onAddActiveMontaje(defaultPart.id);
+    if (defaultPart && onAddActiveMontaje) {
+      const created = await onAddActiveMontaje(defaultPart.id);
+      if (created && created.id) {
+        setEditingEntry({ type: 'montaje', id: created.id });
+      }
     }
   };
 
@@ -610,11 +589,14 @@ export default function ShiftProductionSheet({
   };
 
   // Revision Handlers
-  const addRevisionEntry = () => {
+  const addRevisionEntry = async () => {
     // Cualquiera de las piezas de la lista (primera pieza)
     const defaultPart = parts[0];
-    if (defaultPart) {
-      onAddActiveRevision(defaultPart.id);
+    if (defaultPart && onAddActiveRevision) {
+      const created = await onAddActiveRevision(defaultPart.id);
+      if (created && created.id) {
+        setEditingEntry({ type: 'revision', id: created.id });
+      }
     }
   };
 
@@ -1008,9 +990,10 @@ ${incidentsNotes || 'Ninguna.'}`;
                   <select 
                     className="form-select" 
                     style={{ minHeight: '40px' }}
-                    value={m.operator_name}
+                    value={m.operator_name || ''}
                     onChange={(e) => updateMachineField(m.id, 'operator_name', e.target.value)}
                   >
+                    <option value="">Sin operario</option>
                     {(() => {
                       const activeOps = operators.filter(op => op.is_active !== false);
                       const list = [...activeOps];
@@ -1034,7 +1017,7 @@ ${incidentsNotes || 'Ninguna.'}`;
                 <select 
                   className="form-select" 
                   style={{ minHeight: '40px' }}
-                  value={m.operator_name}
+                  value={m.operator_name || ''}
                   onChange={(e) => {
                     if (isRevision) {
                       updateRevisionField(m.id, 'operator_name', e.target.value);
@@ -1043,6 +1026,7 @@ ${incidentsNotes || 'Ninguna.'}`;
                     }
                   }}
                 >
+                  <option value="">Sin operario</option>
                   {(() => {
                     const activeOps = operators.filter(op => op.is_active !== false);
                     const list = [...activeOps];

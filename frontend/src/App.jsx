@@ -526,11 +526,14 @@ export default function App() {
         body: JSON.stringify({ part_id: partId })
       });
       if (res.ok) {
-        await fetchData();
+        const created = await res.json();
+        setActiveMontajes(prev => [...prev, created]);
+        return created;
       }
     } catch (e) {
       console.warn("Error adding active montage:", e);
     }
+    return null;
   };
 
   const handleUpdateActiveMontaje = async (id, partId) => {
@@ -541,11 +544,14 @@ export default function App() {
         body: JSON.stringify({ part_id: partId })
       });
       if (res.ok) {
-        await fetchData();
+        const updated = await res.json();
+        setActiveMontajes(prev => prev.map(item => item.id === id ? updated : item));
+        return updated;
       }
     } catch (e) {
       console.warn("Error updating active montage:", e);
     }
+    return null;
   };
 
   const handleDeleteActiveMontaje = async (id) => {
@@ -554,7 +560,7 @@ export default function App() {
         method: 'DELETE'
       });
       if (res.ok) {
-        await fetchData();
+        setActiveMontajes(prev => prev.filter(item => item.id !== id));
       }
     } catch (e) {
       console.warn("Error deleting active montage:", e);
@@ -570,11 +576,14 @@ export default function App() {
         body: JSON.stringify({ part_id: partId })
       });
       if (res.ok) {
-        await fetchData();
+        const created = await res.json();
+        setActiveRevisions(prev => [...prev, created]);
+        return created;
       }
     } catch (e) {
       console.warn("Error adding active revision:", e);
     }
+    return null;
   };
 
   const handleUpdateActiveRevision = async (id, partId) => {
@@ -585,11 +594,14 @@ export default function App() {
         body: JSON.stringify({ part_id: partId })
       });
       if (res.ok) {
-        await fetchData();
+        const updated = await res.json();
+        setActiveRevisions(prev => prev.map(item => item.id === id ? updated : item));
+        return updated;
       }
     } catch (e) {
       console.warn("Error updating active revision:", e);
     }
+    return null;
   };
 
   const handleDeleteActiveRevision = async (id) => {
@@ -598,7 +610,7 @@ export default function App() {
         method: 'DELETE'
       });
       if (res.ok) {
-        await fetchData();
+        setActiveRevisions(prev => prev.filter(item => item.id !== id));
       }
     } catch (e) {
       console.warn("Error deleting active revision:", e);

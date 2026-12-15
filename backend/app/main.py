@@ -954,7 +954,7 @@ def get_weekly_snapshot(snapshot_id: int, db: Session = Depends(get_db), current
 # --- ACTIVE MONTAJES ENDPOINTS ---
 @app.get("/api/active-montajes", response_model=List[ActiveMontajeResponse])
 def get_active_montajes(db: Session = Depends(get_db)):
-    return db.query(ActiveMontaje).options(joinedload(ActiveMontaje.part)).all()
+    return db.query(ActiveMontaje).options(joinedload(ActiveMontaje.part).joinedload(Part.references_list)).all()
 
 @app.post("/api/active-montajes", response_model=ActiveMontajeResponse, status_code=status.HTTP_201_CREATED)
 def create_active_montaje(item: ActiveMontajeBase, db: Session = Depends(get_db)):
@@ -962,7 +962,7 @@ def create_active_montaje(item: ActiveMontajeBase, db: Session = Depends(get_db)
     db.add(db_item)
     db.commit()
     db.refresh(db_item)
-    return db.query(ActiveMontaje).options(joinedload(ActiveMontaje.part)).filter(ActiveMontaje.id == db_item.id).first()
+    return db.query(ActiveMontaje).options(joinedload(ActiveMontaje.part).joinedload(Part.references_list)).filter(ActiveMontaje.id == db_item.id).first()
 
 @app.put("/api/active-montajes/{id}", response_model=ActiveMontajeResponse)
 def update_active_montaje(id: int, item: ActiveMontajeBase, db: Session = Depends(get_db)):
@@ -972,7 +972,7 @@ def update_active_montaje(id: int, item: ActiveMontajeBase, db: Session = Depend
     db_item.part_id = item.part_id
     db.commit()
     db.refresh(db_item)
-    return db.query(ActiveMontaje).options(joinedload(ActiveMontaje.part)).filter(ActiveMontaje.id == db_item.id).first()
+    return db.query(ActiveMontaje).options(joinedload(ActiveMontaje.part).joinedload(Part.references_list)).filter(ActiveMontaje.id == db_item.id).first()
 
 @app.delete("/api/active-montajes/{id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_active_montaje(id: int, db: Session = Depends(get_db)):
@@ -987,7 +987,7 @@ def delete_active_montaje(id: int, db: Session = Depends(get_db)):
 # --- ACTIVE REVISIONS ENDPOINTS ---
 @app.get("/api/active-revisions", response_model=List[ActiveRevisionResponse])
 def get_active_revisions(db: Session = Depends(get_db)):
-    return db.query(ActiveRevision).options(joinedload(ActiveRevision.part)).all()
+    return db.query(ActiveRevision).options(joinedload(ActiveRevision.part).joinedload(Part.references_list)).all()
 
 @app.post("/api/active-revisions", response_model=ActiveRevisionResponse, status_code=status.HTTP_201_CREATED)
 def create_active_revision(item: ActiveRevisionBase, db: Session = Depends(get_db)):
@@ -995,7 +995,7 @@ def create_active_revision(item: ActiveRevisionBase, db: Session = Depends(get_d
     db.add(db_item)
     db.commit()
     db.refresh(db_item)
-    return db.query(ActiveRevision).options(joinedload(ActiveRevision.part)).filter(ActiveRevision.id == db_item.id).first()
+    return db.query(ActiveRevision).options(joinedload(ActiveRevision.part).joinedload(Part.references_list)).filter(ActiveRevision.id == db_item.id).first()
 
 @app.put("/api/active-revisions/{id}", response_model=ActiveRevisionResponse)
 def update_active_revision(id: int, item: ActiveRevisionBase, db: Session = Depends(get_db)):
@@ -1005,7 +1005,7 @@ def update_active_revision(id: int, item: ActiveRevisionBase, db: Session = Depe
     db_item.part_id = item.part_id
     db.commit()
     db.refresh(db_item)
-    return db.query(ActiveRevision).options(joinedload(ActiveRevision.part)).filter(ActiveRevision.id == db_item.id).first()
+    return db.query(ActiveRevision).options(joinedload(ActiveRevision.part).joinedload(Part.references_list)).filter(ActiveRevision.id == db_item.id).first()
 
 @app.delete("/api/active-revisions/{id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_active_revision(id: int, db: Session = Depends(get_db)):
