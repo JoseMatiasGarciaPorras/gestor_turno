@@ -603,7 +603,7 @@ def delete_machine(machine_id: int, db: Session = Depends(get_db), current_user:
 def get_shift_sheets(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     query = db.query(ShiftSheet)\
         .options(joinedload(ShiftSheet.items).joinedload(ProductionItem.machine))\
-        .options(joinedload(ShiftSheet.items).joinedload(ProductionItem.part))\
+        .options(joinedload(ShiftSheet.items).joinedload(ProductionItem.part).joinedload(Part.references_list))\
         .options(joinedload(ShiftSheet.items).joinedload(ProductionItem.operator))\
         .options(joinedload(ShiftSheet.user))
         
@@ -711,7 +711,9 @@ def create_shift_sheet(payload: ShiftSheetCreate, db: Session = Depends(get_db),
     db.commit()
     
     return db.query(ShiftSheet)\
-        .options(joinedload(ShiftSheet.items))\
+        .options(joinedload(ShiftSheet.items).joinedload(ProductionItem.machine))\
+        .options(joinedload(ShiftSheet.items).joinedload(ProductionItem.part).joinedload(Part.references_list))\
+        .options(joinedload(ShiftSheet.items).joinedload(ProductionItem.operator))\
         .filter(ShiftSheet.id == sheet.id).first()
 
 @app.delete("/api/shift-sheets/{sheet_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -743,7 +745,7 @@ def get_shift_sheet_html(sheet_id: int, token: Optional[str] = None, db: Session
         
     sheet = db.query(ShiftSheet)\
         .options(joinedload(ShiftSheet.items).joinedload(ProductionItem.machine))\
-        .options(joinedload(ShiftSheet.items).joinedload(ProductionItem.part))\
+        .options(joinedload(ShiftSheet.items).joinedload(ProductionItem.part).joinedload(Part.references_list))\
         .options(joinedload(ShiftSheet.items).joinedload(ProductionItem.operator))\
         .filter(ShiftSheet.id == sheet_id).first()
     
@@ -759,9 +761,15 @@ def get_shift_sheet_html(sheet_id: int, token: Optional[str] = None, db: Session
 
     def render_row(item):
         mac_name = item.machine.name if item.machine else (item.machine_name_manual or '-')
-        part_ref = item.part.name if item.part else (item.part_reference_manual or '-')
+        part_name = item.part.name if item.part else '-'
         if item.is_csl1:
-            part_ref += " <span style='background:#f43f5e;color:#fff;padding:1px 4px;border-radius:3px;font-size:10px;font-weight:bold;margin-left:4px;'>CSL1</span>"
+            part_name += " <span style='background:#f43f5e;color:#fff;padding:1px 4px;border-radius:3px;font-size:10px;font-weight:bold;margin-left:4px;'>CSL1</span>"
+        part_ref_code = (item.part_reference_manual or '').strip()
+        if not part_ref_code and item.part and item.part.references_list:
+            matched_ref = next((r.code for r in item.part.references_list if r.side_type == item.machine_side and r.code), None)
+            part_ref_code = matched_ref or ", ".join([r.code for r in item.part.references_list if r.code])
+        if not part_ref_code:
+            part_ref_code = '-'
         op_num = item.operator.operator_number if item.operator else (item.operator_number_manual or '-')
         op_name = item.operator.name if item.operator else (item.operator_name_manual or '-')
         
@@ -769,7 +777,8 @@ def get_shift_sheet_html(sheet_id: int, token: Optional[str] = None, db: Session
         <tr>
             <td style="font-weight: bold;">{mac_name}</td>
             <td style="text-align: center;">{item.machine_side or 'IZQ'}</td>
-            <td style="font-family: monospace; font-weight: bold;">{part_ref}</td>
+            <td style="font-weight: bold;">{part_name}</td>
+            <td style="font-family: monospace; font-weight: bold;">{part_ref_code}</td>
             <td style="text-align: center; font-weight: bold; color: #15803d;">{item.quantity_ok}</td>
             <td style="text-align: center; color: #b91c1c;">{item.quantity_ko if item.quantity_ko > 0 else ''}</td>
             <td style="text-align: center; font-weight: bold;">{op_num}</td>
@@ -789,7 +798,7 @@ def get_shift_sheet_html(sheet_id: int, token: Optional[str] = None, db: Session
         <title>PARTE DE PRODUCCIÓN DIARIO - {sheet.production_date}</title>
         <style>
             body {{ font-family: Arial, sans-serif; background: #f8fafc; color: #0f172a; padding: 20px; margin: 0; }}
-            .paper {{ max-width: 850px; margin: 0 auto; background: white; border: 2px solid #0f172a; padding: 20px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }}
+            .paper {{ max-width: 900px; margin: 0 auto; background: white; border: 2px solid #0f172a; padding: 20px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }}
             .header-grid {{ display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 15px; font-size: 14px; font-weight: bold; }}
             table {{ width: 100%; border-collapse: collapse; margin-bottom: 15px; font-size: 12px; }}
             th, td {{ border: 1px solid #334155; padding: 5px 8px; text-align: left; }}
@@ -811,17 +820,18 @@ def get_shift_sheet_html(sheet_id: int, token: Optional[str] = None, db: Session
             <table>
                 <thead>
                     <tr>
-                        <th style="width: 20%;">MÁQUINA</th>
-                        <th style="width: 8%;">LADO</th>
-                        <th style="width: 25%;">REFERENCIA</th>
-                        <th style="width: 10%;">PROD OK</th>
-                        <th style="width: 10%;">PROD KO</th>
-                        <th style="width: 10%;">Nº OP</th>
-                        <th style="width: 17%;">OPERARIO</th>
+                        <th style="width: 14%;">MÁQUINA</th>
+                        <th style="width: 7%;">LADO</th>
+                        <th style="width: 22%;">PIEZA</th>
+                        <th style="width: 15%;">REFERENCIA</th>
+                        <th style="width: 9%;">PROD OK</th>
+                        <th style="width: 9%;">PROD KO</th>
+                        <th style="width: 8%;">Nº OP</th>
+                        <th style="width: 16%;">OPERARIO</th>
                     </tr>
                 </thead>
                 <tbody>
-                    {planta_rows_html if planta_rows_html else '<tr><td colspan="7" style="text-align:center;">Sin filas de máquinas en planta</td></tr>'}
+                    {planta_rows_html if planta_rows_html else '<tr><td colspan="8" style="text-align:center;">Sin filas de máquinas en planta</td></tr>'}
                 </tbody>
             </table>
 
@@ -830,17 +840,18 @@ def get_shift_sheet_html(sheet_id: int, token: Optional[str] = None, db: Session
             <table>
                 <thead>
                     <tr>
-                        <th style="width: 20%;">MÁQUINA</th>
-                        <th style="width: 8%;">LADO</th>
-                        <th style="width: 25%;">REFERENCIA</th>
-                        <th style="width: 10%;">PROD OK</th>
-                        <th style="width: 10%;">PROD KO</th>
-                        <th style="width: 10%;">Nº OP</th>
-                        <th style="width: 17%;">OPERARIO</th>
+                        <th style="width: 14%;">MÁQUINA</th>
+                        <th style="width: 7%;">LADO</th>
+                        <th style="width: 22%;">PIEZA</th>
+                        <th style="width: 15%;">REFERENCIA</th>
+                        <th style="width: 9%;">PROD OK</th>
+                        <th style="width: 9%;">PROD KO</th>
+                        <th style="width: 8%;">Nº OP</th>
+                        <th style="width: 16%;">OPERARIO</th>
                     </tr>
                 </thead>
                 <tbody>
-                    {montaje_rows_html if montaje_rows_html else '<tr><td colspan="7" style="text-align:center;">Sin filas de montaje</td></tr>'}
+                    {montaje_rows_html if montaje_rows_html else '<tr><td colspan="8" style="text-align:center;">Sin filas de montaje</td></tr>'}
                 </tbody>
             </table>
             ''' if montaje_rows_html else ''}
@@ -850,17 +861,18 @@ def get_shift_sheet_html(sheet_id: int, token: Optional[str] = None, db: Session
             <table>
                 <thead>
                     <tr>
-                        <th style="width: 20%;">PIEZA / REF</th>
-                        <th style="width: 8%;">LADO</th>
-                        <th style="width: 25%;">REFERENCIA</th>
-                        <th style="width: 10%;">PROD OK</th>
-                        <th style="width: 10%;">PROD KO</th>
-                        <th style="width: 10%;">Nº OP</th>
-                        <th style="width: 17%;">OPERARIO</th>
+                        <th style="width: 14%;">SECCIÓN</th>
+                        <th style="width: 7%;">LADO</th>
+                        <th style="width: 22%;">PIEZA</th>
+                        <th style="width: 15%;">REFERENCIA</th>
+                        <th style="width: 9%;">PROD OK</th>
+                        <th style="width: 9%;">PROD KO</th>
+                        <th style="width: 8%;">Nº OP</th>
+                        <th style="width: 16%;">OPERARIO</th>
                     </tr>
                 </thead>
                 <tbody>
-                    {revision_rows_html if revision_rows_html else '<tr><td colspan="7" style="text-align:center;">Sin filas de revisión</td></tr>'}
+                    {revision_rows_html if revision_rows_html else '<tr><td colspan="8" style="text-align:center;">Sin filas de revisión</td></tr>'}
                 </tbody>
             </table>
             ''' if revision_rows_html else ''}

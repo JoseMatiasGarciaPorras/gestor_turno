@@ -37,7 +37,7 @@ const getApiBaseUrl = () => {
 
 const API_BASE_URL = getApiBaseUrl();
 
-export function generateReportHtml(sheet) {
+export function generateReportHtml(sheet, parts = []) {
   const items = sheet.items || [];
   const plantaItems = items.filter(i => !i.is_montaje && i.machine_name_manual !== 'REVISION');
   const montajeItems = items.filter(i => i.is_montaje);
@@ -45,10 +45,20 @@ export function generateReportHtml(sheet) {
 
   const renderRow = (item) => {
     const macName = (item.machine && item.machine.name) ? item.machine.name : (item.machine_name_manual || '-');
-    let partRef = (item.part && item.part.name) ? item.part.name : (item.part_reference_manual || '-');
+    const partObj = item.part || (item.part_id ? parts.find(p => String(p.id) === String(item.part_id)) : null);
+    let partName = (partObj && partObj.name) ? partObj.name : '-';
     if (item.is_csl1) {
-      partRef += ` <span style="background:#f43f5e;color:#fff;padding:1px 4px;border-radius:3px;font-size:10px;font-weight:bold;margin-left:4px;">CSL1</span>`;
+      partName += ` <span style="background:#f43f5e;color:#fff;padding:1px 4px;border-radius:3px;font-size:10px;font-weight:bold;margin-left:4px;">CSL1</span>`;
     }
+    let partRefCode = item.part_reference_manual ? String(item.part_reference_manual).trim() : '';
+    if (!partRefCode && partObj && Array.isArray(partObj.references_list) && partObj.references_list.length > 0) {
+      const matchedSideRef = partObj.references_list.find(r => r.side_type === item.machine_side && r.code);
+      partRefCode = matchedSideRef
+        ? matchedSideRef.code
+        : partObj.references_list.map(r => r.code).filter(Boolean).join(', ');
+    }
+    if (!partRefCode) partRefCode = '-';
+
     const opNum = (item.operator && item.operator.operator_number) ? item.operator.operator_number : (item.operator_number_manual || '-');
     const opName = (item.operator && item.operator.name) ? item.operator.name : (item.operator_name_manual || '-');
     const side = item.machine_side || 'IZQ';
@@ -59,7 +69,8 @@ export function generateReportHtml(sheet) {
     <tr>
         <td style="font-weight: bold;">${macName}</td>
         <td style="text-align: center;">${side}</td>
-        <td style="font-family: monospace; font-weight: bold;">${partRef}</td>
+        <td style="font-weight: bold;">${partName}</td>
+        <td style="font-family: monospace; font-weight: bold;">${partRefCode}</td>
         <td style="text-align: center; font-weight: bold; color: #15803d;">${qtyOk}</td>
         <td style="text-align: center; color: #b91c1c;">${qtyKo}</td>
         <td style="text-align: center; font-weight: bold;">${opNum}</td>
@@ -80,7 +91,7 @@ export function generateReportHtml(sheet) {
       <title>PARTE DE PRODUCCIÓN DIARIO - ${sheet.production_date}</title>
       <style>
           body { font-family: Arial, sans-serif; background: #f8fafc; color: #0f172a; padding: 20px; margin: 0; }
-          .paper { max-width: 850px; margin: 0 auto; background: white; border: 2px solid #0f172a; padding: 20px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }
+          .paper { max-width: 900px; margin: 0 auto; background: white; border: 2px solid #0f172a; padding: 20px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }
           .header-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 15px; font-size: 14px; font-weight: bold; }
           table { width: 100%; border-collapse: collapse; margin-bottom: 15px; font-size: 12px; }
           th, td { border: 1px solid #334155; padding: 5px 8px; text-align: left; }
@@ -102,17 +113,18 @@ export function generateReportHtml(sheet) {
           <table>
               <thead>
                   <tr>
-                      <th style="width: 20%;">MÁQUINA</th>
-                      <th style="width: 8%;">LADO</th>
-                      <th style="width: 25%;">REFERENCIA</th>
-                      <th style="width: 10%;">PROD OK</th>
-                      <th style="width: 10%;">PROD KO</th>
-                      <th style="width: 10%;">Nº OP</th>
-                      <th style="width: 17%;">OPERARIO</th>
+                      <th style="width: 14%;">MÁQUINA</th>
+                      <th style="width: 7%;">LADO</th>
+                      <th style="width: 22%;">PIEZA</th>
+                      <th style="width: 15%;">REFERENCIA</th>
+                      <th style="width: 9%;">PROD OK</th>
+                      <th style="width: 9%;">PROD KO</th>
+                      <th style="width: 8%;">Nº OP</th>
+                      <th style="width: 16%;">OPERARIO</th>
                   </tr>
               </thead>
               <tbody>
-                  ${plantaRowsHtml ? plantaRowsHtml : '<tr><td colspan="7" style="text-align:center;">Sin filas de máquinas en planta</td></tr>'}
+                  ${plantaRowsHtml ? plantaRowsHtml : '<tr><td colspan="8" style="text-align:center;">Sin filas de máquinas en planta</td></tr>'}
               </tbody>
           </table>
 
@@ -121,13 +133,14 @@ export function generateReportHtml(sheet) {
           <table>
               <thead>
                   <tr>
-                      <th style="width: 20%;">MÁQUINA</th>
-                      <th style="width: 8%;">LADO</th>
-                      <th style="width: 25%;">REFERENCIA</th>
-                      <th style="width: 10%;">PROD OK</th>
-                      <th style="width: 10%;">PROD KO</th>
-                      <th style="width: 10%;">Nº OP</th>
-                      <th style="width: 17%;">OPERARIO</th>
+                      <th style="width: 14%;">MÁQUINA</th>
+                      <th style="width: 7%;">LADO</th>
+                      <th style="width: 22%;">PIEZA</th>
+                      <th style="width: 15%;">REFERENCIA</th>
+                      <th style="width: 9%;">PROD OK</th>
+                      <th style="width: 9%;">PROD KO</th>
+                      <th style="width: 8%;">Nº OP</th>
+                      <th style="width: 16%;">OPERARIO</th>
                   </tr>
               </thead>
               <tbody>
@@ -141,13 +154,14 @@ export function generateReportHtml(sheet) {
           <table>
               <thead>
                   <tr>
-                      <th style="width: 20%;">PIEZA / REF</th>
-                      <th style="width: 8%;">LADO</th>
-                      <th style="width: 25%;">REFERENCIA</th>
-                      <th style="width: 10%;">PROD OK</th>
-                      <th style="width: 10%;">PROD KO</th>
-                      <th style="width: 10%;">Nº OP</th>
-                      <th style="width: 17%;">OPERARIO</th>
+                      <th style="width: 14%;">SECCIÓN</th>
+                      <th style="width: 7%;">LADO</th>
+                      <th style="width: 22%;">PIEZA</th>
+                      <th style="width: 15%;">REFERENCIA</th>
+                      <th style="width: 9%;">PROD OK</th>
+                      <th style="width: 9%;">PROD KO</th>
+                      <th style="width: 8%;">Nº OP</th>
+                      <th style="width: 16%;">OPERARIO</th>
                   </tr>
               </thead>
               <tbody>
@@ -662,7 +676,7 @@ export default function App() {
   const handleOpenHtmlReport = (sheetId) => {
     const sheet = shiftSheets.find(s => String(s.id) === String(sheetId));
     if (sheet) {
-      const htmlContent = generateReportHtml(sheet);
+      const htmlContent = generateReportHtml(sheet, parts);
       const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
       const blobUrl = URL.createObjectURL(blob);
       window.open(blobUrl, '_blank');
