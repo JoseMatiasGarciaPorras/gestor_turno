@@ -1,11 +1,14 @@
 from fastapi import FastAPI, Depends, HTTPException, status, Response
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session, joinedload
 from typing import List, Optional
 from datetime import datetime, date
+import threading
+import time
 
-from app.database import engine, Base, get_db
+from app.database import engine, Base, get_db, DATABASE_URL
 from app.models import Machine, Operator, Part, PartReference, ShiftSheet, ProductionItem, WeeklySnapshot, User, UserOperatorActive, ActiveMontaje, ActiveRevision, ActiveMachine
 from app.schemas import (
     MachineCreate, MachineResponse, MachineStatusUpdate,
@@ -20,14 +23,16 @@ from app.schemas import (
 )
 from app.auth import get_current_user, hash_password, verify_password, create_access_token
 
-# Recrear o actualizar tablas si no existen
-Base.metadata.create_all(bind=engine)
-
 app = FastAPI(
     title="Gestor de Turnos y Planta de Producción API",
     description="API RESTful Mobile-First para control de Máquinas, Operarios, Piezas y Partes de Producción Diarios.",
     version="1.0.0-beta.4"
 )
+
+@app.get("/")
+@app.get("/health")
+def health_check():
+    return {"status": "ok"}
 
 app.add_middleware(
     CORSMiddleware,
@@ -219,58 +224,48 @@ def generate_past_week_snapshots(db: Session, user_id: int):
     except Exception as e:
         print(f"Error generando instantáneas semanales para usuario {user_id}: {e}")
 
-@app.on_event("startup")
-def startup_event():
+def initialize_database():
+    # Crear tablas si no existen
+    Base.metadata.create_all(bind=engine)
+
+    # Verificar columnas faltantes antes de ejecutar ALTER TABLE (evita errores y bloqueos DDL en Postgres)
+    migrations = [
+        ("parts", "is_montaje", "ALTER TABLE parts ADD COLUMN is_montaje BOOLEAN DEFAULT FALSE"),
+        ("production_items", "is_csl1", "ALTER TABLE production_items ADD COLUMN is_csl1 BOOLEAN DEFAULT FALSE"),
+        ("machines", "is_small", "ALTER TABLE machines ADD COLUMN is_small BOOLEAN DEFAULT FALSE"),
+        ("machines", "assigned_part_id", "ALTER TABLE machines ADD COLUMN assigned_part_id INTEGER REFERENCES parts(id) ON DELETE SET NULL"),
+        ("operators", "is_active", "ALTER TABLE operators ADD COLUMN is_active BOOLEAN DEFAULT TRUE"),
+        ("users", "role", "ALTER TABLE users ADD COLUMN role VARCHAR(50) DEFAULT 'encargado'"),
+        ("shift_sheets", "user_id", "ALTER TABLE shift_sheets ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL"),
+        ("weekly_snapshots", "user_id", "ALTER TABLE weekly_snapshots ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL"),
+    ]
+
+    inspector = inspect(engine)
+    existing_tables = set(inspector.get_table_names())
+    table_columns_cache = {}
+
     db = next(get_db())
     try:
-        # Migración rápida para SQLite en local/Render
-        from sqlalchemy import text
-        try:
-            db.execute(text("ALTER TABLE parts ADD COLUMN is_montaje BOOLEAN DEFAULT FALSE"))
-            db.commit()
-        except Exception:
-            db.rollback()
-        try:
-            db.execute(text("ALTER TABLE production_items ADD COLUMN is_csl1 BOOLEAN DEFAULT FALSE"))
-            db.commit()
-        except Exception:
-            db.rollback()
-        try:
-            db.execute(text("ALTER TABLE machines ADD COLUMN is_small BOOLEAN DEFAULT FALSE"))
-            db.commit()
-        except Exception:
-            db.rollback()
-        try:
-            db.execute(text("ALTER TABLE machines ADD COLUMN assigned_part_id INTEGER REFERENCES parts(id) ON DELETE SET NULL"))
-            db.commit()
-        except Exception:
-            db.rollback()
-        try:
-            db.execute(text("ALTER TABLE operators ADD COLUMN is_active BOOLEAN DEFAULT TRUE"))
-            db.commit()
-        except Exception:
-            db.rollback()
-        try:
-            db.execute(text("ALTER TABLE users ADD COLUMN role VARCHAR(50) DEFAULT 'encargado'"))
-            db.commit()
-        except Exception:
-            db.rollback()
-        try:
-            db.execute(text("ALTER TABLE shift_sheets ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL"))
-            db.commit()
-        except Exception:
-            db.rollback()
-        try:
-            db.execute(text("ALTER TABLE weekly_snapshots ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL"))
-            db.commit()
-        except Exception:
-            db.rollback()
-            
+        for table_name, col_name, alter_sql in migrations:
+            if table_name not in existing_tables:
+                continue
+            if table_name not in table_columns_cache:
+                table_columns_cache[table_name] = {c["name"] for c in inspector.get_columns(table_name)}
+            if col_name not in table_columns_cache[table_name]:
+                try:
+                    db.execute(text(alter_sql))
+                    db.commit()
+                    table_columns_cache[table_name].add(col_name)
+                    print(f"Applied migration: {table_name}.{col_name}", flush=True)
+                except Exception as mig_err:
+                    db.rollback()
+                    print(f"Skipping migration {table_name}.{col_name}: {mig_err}", flush=True)
+
         # Generar instantáneas de semanas anteriores concluidas para todos los encargados
         users = db.query(User).filter(User.role == "encargado").all()
         for u in users:
             generate_past_week_snapshots(db, user_id=u.id)
-            
+
         seed_initial_data(db)
 
         # Migrar máquinas previamente marcadas como 'en_uso' a active_machines si la tabla está vacía
@@ -282,6 +277,28 @@ def startup_event():
                 db.commit()
     finally:
         db.close()
+
+
+def _initialize_database_with_retries(max_attempts: int = 5, delay_seconds: int = 3):
+    for attempt in range(1, max_attempts + 1):
+        try:
+            initialize_database()
+            print("Database initialization completed successfully.", flush=True)
+            return
+        except Exception as e:
+            print(f"Database init attempt {attempt}/{max_attempts} failed: {e}", flush=True)
+            if attempt < max_attempts:
+                time.sleep(delay_seconds)
+
+
+@app.on_event("startup")
+def startup_event():
+    if "sqlite" in DATABASE_URL:
+        initialize_database()
+    else:
+        # En bases de datos remotas (Render/Supabase), inicializar en segundo plano
+        # para que Uvicorn abra el puerto $PORT de inmediato sin superar el port scan timeout.
+        threading.Thread(target=_initialize_database_with_retries, daemon=True).start()
 
 # --- AUTENTICACIÓN ---
 

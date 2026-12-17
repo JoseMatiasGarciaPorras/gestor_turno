@@ -7,7 +7,10 @@ services:
     region: frankfurt
     buildCommand: "cd backend && pip install -r requirements.txt"
     startCommand: "cd backend && uvicorn app.main:app --host 0.0.0.0 --port $PORT"
+    healthCheckPath: /health
     envVars:
+      - key: PYTHONUNBUFFERED
+        value: "1"
       - key: USE_SQLITE
         value: "false"
       # Configurar en Render Dashboard con la URI de Supabase Session Pooler (puerto 5432, IPv4):
